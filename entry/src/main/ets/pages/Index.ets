@@ -1,4 +1,4 @@
-import fs from '@ohos.file.fs';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import router from '@ohos.router';
 import preferences from '@ohos.data.preferences';
 import common from '@ohos.app.ability.common';
@@ -8,33 +8,41 @@ import picker from '@ohos.file.picker';
 @Component
 struct Index {
   @State files: Array<string> = [];
-  
+  @State importing: boolean = false;
+
   aboutToAppear() {
-    this.handleExternalLaunch();
-    this.copySampleFromRawFile(); // Try to load sample file
-    this.refreshFileList();
+    this.handleExternalLaunch(true);
   }
 
   onPageShow() {
     this.handleExternalLaunch();
-    this.refreshFileList();
-  }
-  
-  // Handle file opened from File Manager
-  handleExternalLaunch() {
-      const uri = AppStorage.get<string>('launchedFromUri');
-      if (uri) {
-          // Consume the event
-          AppStorage.setOrCreate('launchedFromUri', '');
-          this.importExernalFile(uri);
-      }
   }
 
-  async importExernalFile(uri: string) {
+  // Handle file opened from File Manager
+  async handleExternalLaunch(loadSample: boolean = false): Promise<void> {
+      if (this.importing) {
+          return;
+      }
+      const uri = AppStorage.get<string>('launchedFromUri');
+      if (uri) {
+          AppStorage.setOrCreate('launchedFromUri', '');
+          this.importing = true;
+          try {
+              await this.importExernalFile(uri);
+          } finally {
+              this.importing = false;
+          }
+      }
+      // An external test.chm must take precedence over the bundled sample.
+      if (loadSample) {
+          this.copySampleFromRawFile();
+      }
+      this.refreshFileList();
+  }
+
+  async importExernalFile(uri: string): Promise<void> {
        const context = getContext(this) as common.UIAbilityContext;
        try {
-            // Copy to filesDir
-            const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
             // Use original name if possible, or timestamp
             // Note: getting name from URI might need tricky parsing or file stats. 
             // Simple generic name for now or try to parse
@@ -50,25 +58,15 @@ struct Index {
                 }
             }
 
-            const destPath = context.filesDir + "/" + fileName;
-            
-            // Prevent self-overwrite if somehow same path (unlikely given URI scheme differences)
-            
-            const buffer = new ArrayBuffer(4096);
-            const destFile = fs.openSync(destPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-            
-            let len = 0;
-            let pos = 0;
-            while ((len = fs.readSync(file.fd, buffer, { offset: pos })) > 0) {
-               fs.writeSync(destFile.fd, buffer, { length: len });
-               pos += len;
+            const destPath: string = context.filesDir + "/" + fileName;
+            const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
+            try {
+                await fs.copyFile(file.fd, destPath);
+            } finally {
+                await fs.close(file);
             }
-            
-            fs.closeSync(file);
-            fs.closeSync(destFile);
-            
+
             console.info("Imported external file: " + destPath);
-            this.refreshFileList();
             this.openReader(destPath);
        } catch (e) {
             console.error('External import failed', e);
@@ -305,5 +303,6 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .enabled(!this.importing)
   }
 }
